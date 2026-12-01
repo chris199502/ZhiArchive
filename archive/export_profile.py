@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import html
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -432,21 +433,28 @@ def fingerprint(raw: dict[str, Any]) -> str:
         ]
     if isinstance(question, dict):
         values["question"] = {key: question.get(key) for key in ("id", "title")}
-    return hashlib.sha256(
-        json.dumps(values, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
+    serialized = json.dumps(values, sort_keys=True, ensure_ascii=False)
+    # 知乎轮换图片 CDN 主机；路径中的内容 ID 不变，不代表作者编辑。
+    serialized = re.sub(
+        r"https://pic[0-9ax]*\.zhimg\.com/", "https://pic.zhimg.com/", serialized
+    )
+    return hashlib.sha256(serialized.encode()).hexdigest()
 
 
 def needs_export(
     record: dict[str, Any] | None, raw: dict[str, Any], root: Path
 ) -> bool:
     """跳过完整且未变化的条目，损坏或失败的归档自动补抓。"""
-    if (
-        not record
-        or not record.get("complete")
-        or record.get("fingerprint") != fingerprint(raw)
-    ):
+    if not record or not record.get("complete"):
         return True
+    current = fingerprint(raw)
+    if record.get("fingerprint") != current:
+        previous = root / record["path"] / "raw.json"
+        if (
+            not previous.is_file()
+            or fingerprint(json.loads(previous.read_text(encoding="utf-8"))) != current
+        ):
+            return True
     files = record.get("files", [])
     return not files or any(
         not (root / record["path"] / name).is_file() for name in files

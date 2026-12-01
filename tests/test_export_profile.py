@@ -243,3 +243,27 @@ def test_pin_video_uses_best_supplied_quality_and_ignores_expiring_signature():
     assert "/SD/movie.mp4" not in rendered
     updated = json.loads(json.dumps(raw).replace("auth_key=one", "auth_key=two"))
     assert fingerprint(raw) == fingerprint(updated)
+
+
+def test_cdn_rotation_does_not_redownload_or_require_rebuilding_old_archives(tmp_path):
+    """轮换的 CDN 主机不是编辑，旧版清单可依据原始数据继续增量。"""
+    old = {
+        "id": "1",
+        "content": '<p>正文</p><img src="https://picx.zhimg.com/v2-abc.jpg">',
+    }
+    new = {"id": "1", "content": old["content"].replace("picx", "pica")}
+    assert fingerprint(old) == fingerprint(new)
+    assert fingerprint(new) != fingerprint(
+        {"id": "1", "content": new["content"].replace("v2-abc", "v2-def")}
+    )
+    (tmp_path / "item").mkdir()
+    (tmp_path / "item/raw.json").write_text(json.dumps(old), encoding="utf-8")
+    (tmp_path / "item/content.md").write_text("正文", encoding="utf-8")
+    record = {
+        "fingerprint": "legacy-hash",
+        "path": "item",
+        "files": ["raw.json", "content.md"],
+        "complete": True,
+    }
+    assert not needs_export(record, new, tmp_path)
+    assert needs_export(record, new | {"updated": 2}, tmp_path)
