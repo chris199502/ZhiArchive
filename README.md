@@ -99,8 +99,28 @@ mamba run -n zhiarchive python -m archive.export_profile azhu-di --offline
 请保留 `manifest.json`、分页缓存和媒体文件以便增量补抓。登录状态、`.env` 和
 `results/` 均被 Git 忽略，不应提交或公开。更多说明见 [Firefox 增量归档](docs/profile-export.md)。
 
-如需在 Memos 中按作者、内容分类和原始时间浏览，可生成私有的原生导入包，
-使用方法见 [导入 Memos](docs/memos-import.md)。
+## 在线阅读：Astro + Fuwari + Cloudflare
+
+阅读站点：https://note.sensor.dpdns.org/ 。按原始发布时间倒序展示，支持文章、回答、
+想法分类、长文目录及中文全文搜索。页面使用文章原名、问题标题与提炼后的想法标题。
+
+静态网页托管在 Cloudflare Pages，图片和视频保存在 R2，mega 无需运行服务。
+本地原始归档仍保留在 `results/azhu-di/`。公开站点只发布整理后的正文及媒体，
+不上传 Cookie、原始接口响应或抓取状态。
+
+在现有 Python 环境中生成并构建站点（另需 Node.js 22.12+ 和 pnpm 10）：
+
+```powershell
+mamba run -n zhiarchive python -m archive.site_export results/azhu-di --site site --media-base https://media.note.sensor.dpdns.org
+pnpm --dir site install --frozen-lockfile
+pnpm --dir site build
+```
+
+后续下载完成后重复上述命令，再执行发布命令即可增量同步。R2 会跳过已存在且大小
+匹配的内容哈希文件，Pages 仅上传缺失资产。完整发布步骤、凭据权限、标题编辑和
+清理方式见 [Cloudflare 阅读站点](docs/cloudflare-site.md)。
+
+旧的 Memos 导入包工具仍可使用，见 [导入 Memos](docs/memos-import.md)。
 
 ## 输出结构
 
