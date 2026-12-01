@@ -122,3 +122,9 @@ states/*
 
 # uv
 uv.lock
+
+# Generated reading site; original content stays in results/
+site/node_modules/
+site/.astro/
+site/src/content/posts/
+site/public/archive.json
