@@ -18,6 +18,86 @@ ZhiArchive 基于 Playwright、FastAPI 和 SQLite 工作，适合以单机单实
 - 提供 Web 控制台管理登录状态、Cookie 路径、目标用户、运行状态和后台任务配置。
 - 提供只读结果浏览器，在线查看动态截图、JSON、HTML 和 Markdown 归档。
 - 支持 Docker 部署，也支持本地 `uv` 环境运行。
+- 使用 Firefox 批量导出用户发表的回答、文章和想法，支持增量更新、离线图片及想法视频。
+
+## Firefox 批量与增量归档（Windows / mamba）
+
+以下命令在仓库根目录的 PowerShell 中执行。首次创建 Python 环境并安装 Firefox：
+
+```powershell
+mamba create -n zhiarchive python=3.12 pip -y
+
+# requirements.txt 包含仅支持 Unix 的 uvloop，Windows 安装时排除它。
+Get-Content requirements.txt |
+    Where-Object { $_ -notmatch '^uvloop==' } |
+    Set-Content requirements.windows.txt
+try {
+    mamba run -n zhiarchive python -m pip install -r requirements.windows.txt
+    if ($LASTEXITCODE -ne 0) { throw '依赖安装失败' }
+} finally {
+    Remove-Item -LiteralPath requirements.windows.txt
+}
+mamba run -n zhiarchive python -m playwright install firefox
+```
+
+环境已经创建后，直接运行下载命令。以
+`https://www.zhihu.com/people/azhu-di` 为例，参数使用 `/people/` 后面的用户 ID：
+
+```powershell
+mamba run -n zhiarchive python -m archive.export_profile azhu-di
+```
+
+命令会自动启动 Firefox；首次没有登录状态时，在打开的窗口中完成知乎登录，程序会
+自动继续。登录状态保存在 `states/zhihu.state.json`。此命令无需启动 API 服务，
+也无需修改 `.env` 中的浏览器配置。
+
+下载结果位于 `results/azhu-di/`，双击 `index.html` 查看总时间线。回答、文章、想法
+分别存入独立文件夹，各自也有时间线索引：
+
+```text
+results/azhu-di/
+├── index.html                 # 总时间线，按发布时间从早到晚
+├── 时间线.md
+├── timeline.json
+├── 回答/
+│   ├── index.html
+│   └── 2026/04/2026-04-04_153617_2023785979673157981/
+│       ├── content.html       # 可离线阅读的正文
+│       ├── content.md
+│       ├── raw.json           # 原始内容
+│       ├── info.json          # 来源、时间和下载状态
+│       └── media/             # 本地图片；想法还可包含 MP4 视频
+├── 文章/
+├── 想法/
+├── manifest.json              # 增量状态
+├── raw/                       # 分页响应缓存
+├── last-run.json              # 最近一次运行报告
+└── runs/                      # 历次运行报告
+```
+
+目录和索引使用北京时间（UTC+08:00）的**原始发布时间**，更新时间单独保留。
+没有发布时间的内容放入“时间未知”。文件夹使用发布时间和稳定 ID，标题修改不会
+产生重复目录；标题显示在索引及正文中。
+
+**增量更新：再次执行同一条下载命令即可。** 程序会重新核对三类内容列表，按类型与 ID
+去重，跳过已完成且文件齐全的条目，只更新正文、标题或编辑时间变化的内容，并补抓
+缺失文件与失败媒体。图片 CDN 域名轮换、HTML 属性换序和视频临时签名变化不会触发
+重复下载。旧内容暂时不可见时仍保留本地归档。每次只运行一个下载实例。
+
+访问受限时，先等待知乎恢复；可使用已保存的缓存离线整理正文：
+
+```powershell
+mamba run -n zhiarchive python -m archive.export_profile azhu-di --offline
+```
+
+离线模式不会联网，尚未下载的媒体会保留待补抓状态。恢复后运行普通下载命令继续。
+`last-run.json` 记录列表总数、实际取得数量、分页是否结束、写入/跳过数及失败原因；
+数量不一致、分页未结束或媒体下载失败时，命令返回非零退出码。原图返回 404 时，
+程序会尝试正文已有的预览图，并在 `info.json` 的 `media_fallbacks` 中记录替代情况。
+导出范围是当前账号可访问的内容，不包含评论和历史修订。
+
+请保留 `manifest.json`、分页缓存和媒体文件以便增量补抓。登录状态、`.env` 和
+`results/` 均被 Git 忽略，不应提交或公开。更多说明见 [Firefox 增量归档](docs/profile-export.md)。
 
 ## 输出结构
 
