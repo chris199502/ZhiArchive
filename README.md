@@ -99,6 +99,9 @@ mamba run -n zhiarchive python -m archive.export_profile azhu-di --offline
 请保留 `manifest.json`、分页缓存和媒体文件以便增量补抓。登录状态、`.env` 和
 `results/` 均被 Git 忽略，不应提交或公开。更多说明见 [Firefox 增量归档](docs/profile-export.md)。
 
+如需在 Memos 中按作者、内容分类和原始时间浏览，可生成私有的原生导入包，
+使用方法见 [导入 Memos](docs/memos-import.md)。
+
 ## 输出结构
 
 某个用户的归档结果大致如下：
