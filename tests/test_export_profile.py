@@ -1,5 +1,8 @@
 import json
 from pathlib import Path
+from typing import ClassVar
+
+import pytest
 
 from archive.export_profile import (
     body_html,
@@ -88,3 +91,109 @@ def test_timeline_sorts_creation_and_retains_missing_old_items(tmp_path):
     text = (tmp_path / "时间线.md").read_text(encoding="utf-8")
     assert text.index("先发布") < text.index("后发布")
     assert (tmp_path / "index.html").is_file()
+
+
+@pytest.mark.asyncio
+async def test_fetch_follows_server_cursor_and_saves_each_page(tmp_path, monkeypatch):
+    """分页按照服务端游标推进，不把少于 limit 的页当成结束。"""
+    from archive import export_profile as exporter
+
+    calls = []
+    pages = [
+        {
+            "data": [{"id": "1"}],
+            "paging": {
+                "totals": 2,
+                "is_end": False,
+                "next": "https://www.zhihu.com/api/v4/members/test/answers?offset=20&limit=20",
+            },
+        },
+        {"data": [{"id": "2"}], "paging": {"totals": 2, "is_end": True}},
+    ]
+
+    class Request:
+        async def get(self, url, **kwargs):
+            calls.append(url)
+            payload = pages[len(calls) - 1]
+
+            class Response:
+                status = 200
+
+                async def json(self):
+                    return payload
+
+            return Response()
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(exporter.asyncio, "sleep", no_sleep)
+    items, report = await exporter.fetch_items(Request(), tmp_path, "test", "answer")
+    assert [item["id"] for item in items] == ["1", "2"]
+    assert "offset=20" in calls[1]
+    assert report == {"expected": 2, "fetched": 2, "is_end": True}
+    assert (tmp_path / "raw/answer-20.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_fetch_stops_on_access_restriction(tmp_path):
+    """遇到知乎拒绝访问时立即停下，不重试和伪造成功。"""
+    from archive.export_profile import fetch_items
+
+    class Request:
+        async def get(self, url, **kwargs):
+            class Response:
+                status = 403
+
+            return Response()
+
+    with pytest.raises(RuntimeError, match="403"):
+        await fetch_items(Request(), tmp_path, "test", "answer")
+
+
+@pytest.mark.asyncio
+async def test_firefox_exports_full_pin_and_local_image(tmp_path):
+    """使用真实 Firefox 离线验证正文转换、图片本地化及增量跳过。"""
+    from playwright.async_api import async_playwright
+
+    from archive.export_profile import export_item
+
+    raw = {
+        "id": "42",
+        "type": "pin",
+        "created": 1609430400,
+        "author": {"name": "作者", "url_token": "test"},
+        "content": [
+            {"type": "text", "content": "<p>完整正文<strong>加粗</strong></p>"},
+            {"type": "image", "original_url": "https://pic1.zhimg.com/full.png"},
+        ],
+    }
+
+    class Request:
+        async def get(self, url, **kwargs):
+            assert url == "https://pic1.zhimg.com/full.png"
+
+            class Response:
+                status = 200
+                headers: ClassVar = {"content-type": "image/png"}
+
+                async def body(self):
+                    return b"test-image"
+
+            return Response()
+
+    async with async_playwright() as playwright:
+        browser = await playwright.firefox.launch()
+        page = await browser.new_page()
+        await page.route("**/*", lambda route: route.abort())
+        try:
+            record = await export_item(page, Request(), tmp_path, raw, "pin")
+        finally:
+            await browser.close()
+    assert record["complete"]
+    assert not needs_export(record, raw, tmp_path)
+    text = (tmp_path / record["path"] / "content.md").read_text(encoding="utf-8")
+    assert "完整正文**加粗**" in text
+    assert "media/" in text
+    assert "https://pic1.zhimg.com/full.png" not in text
+    assert record["published_at"] == "2021-01-01T00:00:00+08:00"

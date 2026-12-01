@@ -1,15 +1,349 @@
 """使用 Firefox 登录态增量导出个人发表内容，保留原始数据与时间线。"""
 
+import argparse
+import asyncio
 import hashlib
 import html
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+
+from playwright.async_api import APIRequestContext, Page, async_playwright
+from playwright.async_api import Error as PlaywrightError
+
+from archive.config import settings
+from archive.core.archiver import (
+    ZhihuContentWorker,
+    format_text_archive_html,
+    format_text_archive_markdown,
+)
+from archive.core.base import TargetType
+from archive.core.profile import (
+    ProfileContentType,
+    build_profile_api_url,
+    build_profile_referer,
+    clean_profile_text,
+    normalize_people,
+    parse_profile_item,
+)
 
 LABELS = {"answer": "回答", "article": "文章", "pin": "想法"}
 SHANGHAI = timezone(timedelta(hours=8))
+
+
+async def fetch_items(
+    request: APIRequestContext, root: Path, people: str, kind: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """按服务端游标读取完整列表，每页落盘，访问受限时立即停止。"""
+    offset = 0
+    items = {}
+    content_type = ProfileContentType(kind)
+    while True:
+        await asyncio.sleep(settings.profile_request_min_interval_seconds + 1)
+        url = build_profile_api_url(content_type, people, offset, 20)
+        parts = urlsplit(url)
+        params = parse_qs(parts.query)
+        if kind != "pin":
+            params["include"] = [
+                "data[*].content,created,updated,created_time,updated_time"
+            ]
+        url = parts._replace(query=urlencode(params, doseq=True)).geturl()
+        response = await request.get(
+            url,
+            headers={"Referer": build_profile_referer(content_type, people=people)},
+            timeout=60000,
+        )
+        if response.status != 200:
+            raise RuntimeError(
+                f"{kind} offset={offset}: HTTP {response.status}，停止请求"
+            )
+        payload = await response.json()
+        if not isinstance(payload.get("data"), list) or not isinstance(
+            payload.get("paging"), dict
+        ):
+            raise TypeError("列表结构异常，不能判定完成")
+        save_json(root / "raw" / f"{kind}-{offset}.json", payload)
+        for item in payload["data"]:
+            items[str(item["id"])] = item
+        paging = payload["paging"]
+        print(
+            f"{kind}: {len(items)}/{paging.get('totals', '?')} end={paging.get('is_end')}",
+            flush=True,
+        )
+        if paging.get("is_end") is True:
+            return list(items.values()), {
+                "expected": paging.get("totals"),
+                "fetched": len(items),
+                "is_end": True,
+            }
+        next_query = parse_qs(urlsplit(paging.get("next", "")).query)
+        next_offset = int(next_query.get("offset", [offset + 20])[0])
+        if not payload["data"] or not offset < next_offset <= 10_000_000:
+            raise RuntimeError("分页未结束但游标没有推进，保留断点并停止")
+        offset = next_offset
+
+
+async def export_item(
+    page: Page,
+    request: APIRequestContext | None,
+    root: Path,
+    raw: dict[str, Any],
+    kind: str,
+) -> dict[str, Any]:
+    """复用项目正文转换器，以 Firefox 生成可离线阅读的分类归档。"""
+    directory = export_directory(raw, kind)
+    destination = root / directory
+    save_json(destination / "raw.json", raw)
+    item = parse_profile_item(raw, ProfileContentType(kind))
+    content = body_html(raw)
+    if not content.strip():
+        raise ValueError("正文为空，原始数据已保留，不能标记成功")
+    title = (
+        item.title or clean_profile_text(content, 100) or f"{LABELS[kind]} {item.id}"
+    )
+    # 原始正文只在禁止脚本和联网的本地页面中转换，不执行其中的代码。
+    await page.set_content(
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+        + '<article class="Post-Main"><div class="RichText ztext">'
+        + content
+        + "</div></article>"
+    )
+    await page.evaluate(r"""() => {
+        document.querySelectorAll('script,style,iframe,object,embed,form,link,base').forEach(e=>e.remove());
+        document.querySelectorAll('[href],[src]').forEach(e=>{
+            for (const name of ['href','src']) {
+                const value=e.getAttribute(name);
+                if (value && !/^(https?:|\/\/|data:image\/)/i.test(value)) e.removeAttribute(name);
+            }
+        });
+    }""")
+    worker = ZhihuContentWorker()
+    target = {
+        "title": title,
+        "author": item.author,
+        "link": item.url,
+        "fetched_at": datetime.now().isoformat(),
+    }
+    archive = await worker.extract_text_archive(
+        page, target, TargetType.ARTICLE, item.url
+    )
+    archive.update(
+        title=title,
+        target_type=LABELS[kind],
+        author=item.author,
+        author_url=item.author_url,
+        published_at=local_time(raw.get("created_time") or raw.get("created")),
+        updated_at=local_time(raw.get("updated_time") or raw.get("updated")),
+    )
+    await page.set_content(
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+        + archive["html"]
+    )
+    urls = await page.locator("img").evaluate_all(
+        "els => [...new Set(els.map(e=>e.getAttribute('src')).filter(Boolean))]"
+    )
+    files = ["raw.json", "info.json", "content.html", "content.md"]
+    failures = []
+    for url in urls:
+        parsed = urlsplit(url)
+        if parsed.scheme == "data":
+            continue
+        if parsed.scheme != "https" or not (parsed.hostname or "").endswith(
+            ".zhimg.com"
+        ):
+            failures.append({"url": url, "error": "非知乎图片地址，保留原链接"})
+            continue
+        suffix = Path(parsed.path).suffix.lower()
+        suffix = (
+            suffix
+            if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg"}
+            else ".img"
+        )
+        relative = "media/" + hashlib.sha256(url.encode()).hexdigest()[:24] + suffix
+        path = destination / relative
+        try:
+            if not path.is_file():
+                if request is None:
+                    raise RuntimeError("离线模式，待联网补抓图片")
+                await asyncio.sleep(0.2)
+                response = await request.get(
+                    url, headers={"Referer": item.url}, timeout=60000, max_redirects=0
+                )
+                if response.status != 200:
+                    raise RuntimeError(f"图片 HTTP {response.status}")
+                if not response.headers.get("content-type", "").startswith("image/"):
+                    raise RuntimeError("图片响应类型不正确")
+                data = await response.body()
+                if not data:
+                    raise RuntimeError("图片为空")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix(path.suffix + ".tmp")
+                temporary.write_bytes(data)
+                temporary.replace(path)
+            archive["html"] = archive["html"].replace(
+                html.escape(url, quote=True), relative
+            )
+            archive["markdown"] = archive["markdown"].replace(url, relative)
+            files.append(relative)
+        except (OSError, ValueError, RuntimeError, PlaywrightError) as error:
+            failures.append({"url": url, "error": str(error)})
+    record = {
+        "id": item.id,
+        "type": LABELS[kind],
+        "title": title,
+        "url": item.url,
+        "published_at": archive["published_at"],
+        "updated_at": archive["updated_at"],
+        "downloaded_at": datetime.now(SHANGHAI).isoformat(),
+        "path": directory.as_posix(),
+        "fingerprint": fingerprint(raw),
+        "files": files,
+        "complete": not failures,
+        "failures": failures,
+    }
+    atomic_write(destination / "content.html", format_text_archive_html(archive))
+    atomic_write(destination / "content.md", format_text_archive_markdown(archive))
+    save_json(destination / "info.json", record)
+    return record
+
+
+async def run_export(people: str, offline: bool = False) -> dict[str, Any]:
+    """逐条增量保存并刷新清单，中断后重跑即可继续。"""
+    people = normalize_people(people)
+    root = settings.results_dir / people
+    manifest_path = root / "manifest.json"
+    manifest = (
+        json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest_path.exists()
+        else {"people": people, "items": {}}
+    )
+    records = manifest["items"]
+    report = {
+        "started_at": datetime.now(SHANGHAI).isoformat(),
+        "offline": offline,
+        "lists": {},
+        "written": 0,
+        "skipped": 0,
+        "failed": [],
+    }
+    state = settings.states_dir / "zhihu.state.json"
+    async with async_playwright() as playwright:
+        browser = await playwright.firefox.launch(headless=offline)
+        context = await browser.new_context(
+            storage_state=str(state) if state.exists() and not offline else None,
+            locale="zh-CN",
+            timezone_id="Asia/Shanghai",
+        )
+        page = await context.new_page()
+        try:
+            if not offline and not any(
+                cookie["name"] == "z_c0" for cookie in await context.cookies()
+            ):
+                await page.goto("https://www.zhihu.com/signin")
+                print("请在 Firefox 中登录；登录后自动继续。", flush=True)
+                for _ in range(300):
+                    await asyncio.sleep(2)
+                    if any(
+                        cookie["name"] == "z_c0" for cookie in await context.cookies()
+                    ):
+                        break
+                else:
+                    raise RuntimeError("尚未登录，停止下载")
+            if not offline:
+                await context.storage_state(path=str(state))
+            for kind in LABELS:
+                if offline:
+                    cached = {}
+                    totals = None
+                    is_end = False
+                    for path in sorted((root / "raw").glob(f"{kind}-*.json")):
+                        payload = json.loads(path.read_text(encoding="utf-8"))
+                        cached.update(
+                            (str(item["id"]), item) for item in payload["data"]
+                        )
+                        totals = payload["paging"].get("totals")
+                        is_end |= payload["paging"].get("is_end") is True
+                    items = list(cached.values())
+                    stats = {
+                        "expected": totals,
+                        "fetched": len(items),
+                        "is_end": is_end,
+                    }
+                else:
+                    items, stats = await fetch_items(
+                        context.request, root, people, kind
+                    )
+                report["lists"][kind] = stats
+                for raw in items:
+                    key = f"{kind}:{raw['id']}"
+                    if needs_export(records.get(key), raw, root):
+                        try:
+                            record = await export_item(
+                                page,
+                                None if offline else context.request,
+                                root,
+                                raw,
+                                kind,
+                            )
+                            records[key] = record
+                            report["written"] += 1
+                            if not record["complete"]:
+                                report["failed"].append(
+                                    {"key": key, "errors": record["failures"]}
+                                )
+                            save_json(manifest_path, manifest)
+                            print(
+                                f"{key}: saved, media={len(record['files']) - 4}, complete={record['complete']}",
+                                flush=True,
+                            )
+                        except (
+                            OSError,
+                            ValueError,
+                            RuntimeError,
+                            PlaywrightError,
+                        ) as error:
+                            report["failed"].append({"key": key, "error": str(error)})
+                            print(f"{key}: FAILED {error}", flush=True)
+                    else:
+                        report["skipped"] += 1
+                write_timeline(root, records)
+        except (OSError, ValueError, TypeError, RuntimeError, PlaywrightError) as error:
+            report["failed"].append({"error": str(error)})
+            print(f"STOP: {error}", flush=True)
+        finally:
+            save_json(manifest_path, manifest)
+            write_timeline(root, records)
+            report["finished_at"] = datetime.now(SHANGHAI).isoformat()
+            save_json(root / "last-run.json", report)
+            save_json(
+                root
+                / "runs"
+                / (datetime.now(SHANGHAI).strftime("%Y%m%d-%H%M%S") + ".json"),
+                report,
+            )
+            await browser.close()
+    return report
+
+
+def main() -> None:
+    """提供可重复运行的增量命令以及不联网的缓存恢复模式。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("people")
+    parser.add_argument(
+        "--offline", action="store_true", help="仅整理已缓存内容，不联网"
+    )
+    args = parser.parse_args()
+    report = asyncio.run(run_export(args.people, args.offline))
+    summary = report | {"failed": len(report["failed"])}
+    print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+    incomplete = len(report["lists"]) != len(LABELS) or any(
+        not stats["is_end"] or stats["expected"] not in (None, stats["fetched"])
+        for stats in report["lists"].values()
+    )
+    if report["failed"] or incomplete:
+        raise SystemExit(1)
 
 
 def local_time(value: int | None) -> str:
@@ -144,3 +478,7 @@ def write_timeline(root: Path, records: dict[str, dict[str, Any]]) -> None:
             + "".join(links)
             + "</ol></html>",
         )
+
+
+if __name__ == "__main__":
+    main()
