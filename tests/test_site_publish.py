@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from archive.site_publish import media_pending, pages_plan, upload_media
+from archive.site_publish import media_pending, pages_plan, publish_pages, upload_media
 
 
 def test_pages_plan_deduplicates_content_and_changes_with_mime(tmp_path: Path) -> None:
@@ -64,3 +64,41 @@ def test_changed_source_aborts_media_upload(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="SHA256"):
         upload_media(api, "/bucket", tmp_path)
     assert calls == ["GET"]
+
+
+@pytest.mark.parametrize("fail_upload", [False, True])
+def test_pages_deploys_only_after_assets_ready(
+    tmp_path: Path, fail_upload: bool
+) -> None:
+    """资产上传失败不能发布，成功时只向资产端点发送上传令牌。"""
+    (tmp_path / "index.html").write_text("hello")
+    key = pages_plan(tmp_path)["assets"][0]["key"]
+    calls = []
+
+    def api(method: str, path: str, **kwargs: dict) -> dict:
+        """模拟官方上传接口并检查认证边界。"""
+        calls.append(path)
+        if path.endswith("/upload-token"):
+            return {"result": {"jwt": "upload-only"}}
+        if path.startswith("/pages/assets/"):
+            assert kwargs["headers"]["Authorization"] == "Bearer upload-only"
+        if path.endswith("/check-missing"):
+            return {"result": [key]}
+        if path.endswith("/upload"):
+            assert [row["key"] for row in kwargs["payload"]] == [key]
+            if fail_upload:
+                raise RuntimeError("upload failed")
+        if path.endswith("/deployments"):
+            assert "Authorization" not in kwargs["headers"]
+            assert key.encode() in kwargs["body"]
+            return {"result": {"id": "deployment", "url": "https://example.pages.dev"}}
+        return {"result": {}}
+
+    if fail_upload:
+        with pytest.raises(RuntimeError, match="upload failed"):
+            publish_pages(api, "/project", tmp_path)
+        assert not any(path.endswith("/deployments") for path in calls)
+    else:
+        report = publish_pages(api, "/project", tmp_path)
+        assert report["uploaded"] == 1
+        assert calls[-1] == "/project/deployments"
