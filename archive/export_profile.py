@@ -7,6 +7,7 @@ import html
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -404,6 +405,20 @@ def export_directory(raw: dict[str, Any], kind: str) -> Path:
     return Path(LABELS[kind], dt.strftime("%Y/%m/%Y-%m-%d_%H%M%S_") + item_id)
 
 
+def canonical_html(value: str) -> list[tuple]:
+    """按 HTML 语义记录内容，避免属性排列顺序导致虚假更新。"""
+    tokens: list[tuple] = []
+    parser = HTMLParser()
+    parser.handle_starttag = lambda tag, attrs: tokens.append(
+        ("start", tag, sorted(attrs, key=lambda attr: attr[0]))
+    )
+    parser.handle_endtag = lambda tag: tokens.append(("end", tag))
+    parser.handle_data = lambda text: tokens.append(("text", text))
+    parser.feed(value)
+    parser.close()
+    return tokens
+
+
 def fingerprint(raw: dict[str, Any]) -> str:
     """只对正文与编辑元数据取摘要，点赞数量变化不触发重抓。"""
     values = {
@@ -428,9 +443,17 @@ def fingerprint(raw: dict[str, Any]) -> str:
                 for key in ("type", "video_id", "duration", "width", "height")
             }
             if block.get("type") == "video"
-            else block
+            else {
+                key: canonical_html(value)
+                if key in {"content", "own_text"} and isinstance(value, str)
+                else value
+                for key, value in block.items()
+            }
             for block in values["content"]
         ]
+    for key in ("content", "content_html"):
+        if isinstance(values[key], str):
+            values[key] = canonical_html(values[key])
     if isinstance(question, dict):
         values["question"] = {key: question.get(key) for key in ("id", "title")}
     serialized = json.dumps(values, sort_keys=True, ensure_ascii=False)

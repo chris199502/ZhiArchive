@@ -267,3 +267,23 @@ def test_cdn_rotation_does_not_redownload_or_require_rebuilding_old_archives(tmp
     }
     assert not needs_export(record, new, tmp_path)
     assert needs_export(record, new | {"updated": 2}, tmp_path)
+
+
+def test_html_attribute_order_does_not_change_incremental_fingerprint():
+    """服务端重排 HTML 属性不触发更新，文字和链接变化仍能检测。"""
+    a = '<a class="hash_tag" href="https://www.zhihu.com/topic/1" data-pin-topic="topic:1">正文</a>'
+    b = '<a data-pin-topic="topic:1" class="hash_tag" href="https://www.zhihu.com/topic/1">正文</a>'
+    for old, new in (
+        ({"content": a}, {"content": b}),
+        (
+            {"content": [{"type": "text", "content": a}]},
+            {"content": [{"type": "text", "content": b}]},
+        ),
+    ):
+        assert fingerprint(old) == fingerprint(new)
+    assert fingerprint({"content": a}) != fingerprint(
+        {"content": a.replace("topic/1", "topic/2")}
+    )
+    assert fingerprint({"content": a}) != fingerprint(
+        {"content": a.replace("正文", "修改")}
+    )
