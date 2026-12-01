@@ -152,7 +152,8 @@ async def test_fetch_stops_on_access_restriction(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_firefox_exports_full_pin_and_local_image(tmp_path):
+@pytest.mark.parametrize("missing_original", [False, True])
+async def test_firefox_exports_full_pin_and_local_image(tmp_path, missing_original):
     """使用真实 Firefox 离线验证正文转换、图片本地化及增量跳过。"""
     from playwright.async_api import async_playwright
 
@@ -165,17 +166,32 @@ async def test_firefox_exports_full_pin_and_local_image(tmp_path):
         "author": {"name": "作者", "url_token": "test"},
         "content": [
             {"type": "text", "content": "<p>完整正文<strong>加粗</strong></p>"},
-            {"type": "image", "original_url": "https://pic1.zhimg.com/full.png"},
+            {
+                "type": "image",
+                "original_url": "https://pic1.zhimg.com/full.png",
+                "url": "https://pic1.zhimg.com/preview.png",
+            },
+            {
+                "type": "video",
+                "video_id": "7",
+                "playlist": [{"height": 720, "url": "https://vdn3.vzuu.com/movie.mp4"}],
+            },
         ],
     }
 
     class Request:
         async def get(self, url, **kwargs):
-            assert url == "https://pic1.zhimg.com/full.png"
+            assert url in {
+                "https://pic1.zhimg.com/full.png",
+                "https://pic1.zhimg.com/preview.png",
+                "https://vdn3.vzuu.com/movie.mp4",
+            }
 
             class Response:
-                status = 200
-                headers: ClassVar = {"content-type": "image/png"}
+                status = 404 if missing_original and url.endswith("full.png") else 200
+                headers: ClassVar = {
+                    "content-type": "video/mp4" if url.endswith(".mp4") else "image/png"
+                }
 
                 async def body(self):
                     return b"test-image"
@@ -197,3 +213,33 @@ async def test_firefox_exports_full_pin_and_local_image(tmp_path):
     assert "media/" in text
     assert "https://pic1.zhimg.com/full.png" not in text
     assert record["published_at"] == "2021-01-01T00:00:00+08:00"
+    assert len(record.get("media_fallbacks", [])) == int(missing_original)
+    assert any(name.endswith(".mp4") for name in record["files"])
+    assert "https://vdn3.vzuu.com/movie.mp4" not in text
+
+
+def test_pin_video_uses_best_supplied_quality_and_ignores_expiring_signature():
+    """只用列表已提供的播放地址，签名更新不改变正文的增量摘要。"""
+    video = {
+        "type": "video",
+        "video_id": "123",
+        "video_info": {
+            "playlist": {
+                "sd": {
+                    "height": 480,
+                    "url": "https://vdn3.vzuu.com/SD/movie.mp4?auth_key=one",
+                },
+                "hd": {
+                    "height": 1080,
+                    "url": "https://vdn3.vzuu.com/HD/movie.mp4?auth_key=one",
+                },
+            }
+        },
+    }
+    raw = {"content": [video]}
+    rendered = body_html(raw)
+    assert "<video" in rendered
+    assert "/HD/movie.mp4" in rendered
+    assert "/SD/movie.mp4" not in rendered
+    updated = json.loads(json.dumps(raw).replace("auth_key=one", "auth_key=two"))
+    assert fingerprint(raw) == fingerprint(updated)

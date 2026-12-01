@@ -119,6 +119,11 @@ async def export_item(
             }
         });
     }""")
+    previews = await page.locator(
+        "img[data-original]"
+    ).evaluate_all("""els => Object.fromEntries(els.map(e => [
+        e.getAttribute('data-original'), e.getAttribute('data-actualsrc') || e.getAttribute('src')
+    ]).filter(([original, preview]) => preview && preview !== original && preview.startsWith('https://')))""")
     worker = ZhihuContentWorker()
     target = {
         "title": title,
@@ -141,43 +146,77 @@ async def export_item(
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
         + archive["html"]
     )
-    urls = await page.locator("img").evaluate_all(
+    urls = await page.locator("img, video, source").evaluate_all(
         "els => [...new Set(els.map(e=>e.getAttribute('src')).filter(Boolean))]"
     )
     files = ["raw.json", "info.json", "content.html", "content.md"]
     failures = []
+    info_path = destination / "info.json"
+    media_fallbacks = (
+        json.loads(info_path.read_text(encoding="utf-8")).get("media_fallbacks", [])
+        if info_path.exists()
+        else []
+    )
     for url in urls:
         parsed = urlsplit(url)
         if parsed.scheme == "data":
             continue
         if parsed.scheme != "https" or not (parsed.hostname or "").endswith(
-            ".zhimg.com"
+            (".zhimg.com", ".vzuu.com")
         ):
-            failures.append({"url": url, "error": "非知乎图片地址，保留原链接"})
+            failures.append({"url": url, "error": "非知乎媒体地址，保留原链接"})
             continue
         suffix = Path(parsed.path).suffix.lower()
         suffix = (
             suffix
-            if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg"}
+            if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".mp4"}
             else ".img"
         )
-        relative = "media/" + hashlib.sha256(url.encode()).hexdigest()[:24] + suffix
+        identity = parsed._replace(query="").geturl() if suffix == ".mp4" else url
+        relative = (
+            "media/" + hashlib.sha256(identity.encode()).hexdigest()[:24] + suffix
+        )
         path = destination / relative
         try:
             if not path.is_file():
                 if request is None:
-                    raise RuntimeError("离线模式，待联网补抓图片")
+                    raise RuntimeError("离线模式，待联网补抓媒体")
                 await asyncio.sleep(0.2)
                 response = await request.get(
                     url, headers={"Referer": item.url}, timeout=60000, max_redirects=0
                 )
+                preview = previews.get(url)
+                if (
+                    response.status == 404
+                    and preview
+                    and (urlsplit(preview).hostname or "").endswith(".zhimg.com")
+                ):
+                    response = await request.get(
+                        preview,
+                        headers={"Referer": item.url},
+                        timeout=60000,
+                        max_redirects=0,
+                    )
+                    if response.status == 200:
+                        media_fallbacks.append(
+                            {
+                                "original": url,
+                                "used": preview,
+                                "reason": "原图 404，保存正文提供的预览图",
+                            }
+                        )
                 if response.status != 200:
-                    raise RuntimeError(f"图片 HTTP {response.status}")
-                if not response.headers.get("content-type", "").startswith("image/"):
-                    raise RuntimeError("图片响应类型不正确")
+                    raise RuntimeError(f"媒体 HTTP {response.status}")
+                expected = (
+                    ("video/", "application/octet-stream")
+                    if suffix == ".mp4"
+                    else ("image/",)
+                )
+                if not response.headers.get("content-type", "").startswith(expected):
+                    raise RuntimeError("媒体响应类型不正确")
                 data = await response.body()
                 if not data:
-                    raise RuntimeError("图片为空")
+                    raise RuntimeError("媒体文件为空")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 temporary = path.with_suffix(path.suffix + ".tmp")
                 temporary.write_bytes(data)
@@ -202,6 +241,7 @@ async def export_item(
         "files": files,
         "complete": not failures,
         "failures": failures,
+        "media_fallbacks": media_fallbacks,
     }
     atomic_write(destination / "content.html", format_text_archive_html(archive))
     atomic_write(destination / "content.md", format_text_archive_markdown(archive))
@@ -380,6 +420,16 @@ def fingerprint(raw: dict[str, Any]) -> str:
         )
     }
     question = values.get("question")
+    if isinstance(values["content"], list):
+        values["content"] = [
+            {
+                key: block.get(key)
+                for key in ("type", "video_id", "duration", "width", "height")
+            }
+            if block.get("type") == "video"
+            else block
+            for block in values["content"]
+        ]
     if isinstance(question, dict):
         values["question"] = {key: question.get(key) for key in ("id", "title")}
     return hashlib.sha256(
@@ -415,7 +465,33 @@ def body_html(raw: dict[str, Any]) -> str:
             blocks.append(block.get("content") or block.get("own_text") or "")
         elif kind == "image":
             url = block.get("original_url") or block.get("url") or ""
-            blocks.append(f'<p><img src="{html.escape(url, quote=True)}" alt=""></p>')
+            preview = html.escape(block.get("url") or url, quote=True)
+            escaped = html.escape(url, quote=True)
+            blocks.append(
+                f'<p><img src="{escaped}" data-original="{escaped}" data-actualsrc="{preview}" alt=""></p>'
+            )
+        elif kind == "video":
+            playlist = (
+                block.get("video_info", {}).get("playlist")
+                or block.get("playlist")
+                or []
+            )
+            variants = (
+                list(playlist.values()) if isinstance(playlist, dict) else playlist
+            )
+            if not variants:
+                raise ValueError("视频没有可用播放地址，原始数据已保留")
+            best = max(
+                variants,
+                key=lambda variant: (
+                    variant.get("height", 0),
+                    variant.get("bitrate", 0),
+                ),
+            )
+            url = html.escape(best.get("url") or best.get("play_url") or "", quote=True)
+            blocks.append(
+                f'<p><video controls width="640" src="{url}"></video></p><p><a href="{url}">视频（MP4）</a></p>'
+            )
         elif kind == "link":
             url = block.get("url") or block.get("link_url") or ""
             title = block.get("title") or url

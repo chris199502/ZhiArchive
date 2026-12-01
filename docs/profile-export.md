@@ -17,7 +17,7 @@ mamba run -n zhiarchive python -m archive.export_profile azhu-di
 各有独立目录和索引，每条内容按 `类型/年/月/发布时间_ID/` 存放：
 
 - `content.html`、`content.md`：全文和图片链接。
-- `media/`：已下载的原图。
+- `media/`：已下载的图片和想法视频（MP4，选择列表提供的最高分辨率）。
 - `raw.json`：知乎返回的原始内容。
 - `info.json`：来源、发布时间、更新时间、下载时间和完成状态。
 
@@ -26,6 +26,8 @@ mamba run -n zhiarchive python -m archive.export_profile azhu-di
 
 再次执行相同命令即增量更新：重新核对三类列表，按类型和 ID 去重，只重新生成正文、
 标题或编辑时间变化的条目。已完成且文件齐全的条目跳过，缺失文件和失败图片自动补抓。
+视频地址临时签名的变化不会触发重复下载。原图返回 404 时，仅尝试正文已有的预览图，
+并把替代情况记入 `info.json` 的 `media_fallbacks`，不把预览图冒充原图。
 暂时不可见的旧内容保留在本地，不自动删除。该命令应一次只运行一个实例。
 
 `manifest.json` 保存增量状态，`raw/` 保存每页列表，`last-run.json` 和 `runs/` 保存
