@@ -7,11 +7,21 @@ interface Props {
 }
 const className = Astro.props.class;
 ---
-<div data-pagefind-body class={`prose dark:prose-invert prose-lg !text-[17px] md:!text-[18px] !max-w-none custom-md ${className}`}>
+<div data-pagefind-body class={`prose dark:prose-invert prose-lg !max-w-none custom-md ${className}`}>
     <!--<div class="prose dark:prose-invert max-w-none custom-md">-->
     <!--<div class="max-w-none custom-md">-->
     <slot/>
 </div>
+
+<style>
+    .custom-md {
+        font-size: var(--reading-font-size, 17px);
+        line-height: 1.8;
+    }
+    @media (min-width: 768px) {
+        .custom-md { font-size: var(--reading-font-size, 18px); }
+    }
+</style>
 
 <script>
 document.addEventListener("click", function (e: MouseEvent) {

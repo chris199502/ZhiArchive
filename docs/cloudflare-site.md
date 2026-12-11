@@ -82,6 +82,9 @@ R2 对象接口与 Pages Direct Upload 接口；本地发布命令不依赖 Code
 ## 图文阅读排版
 
 正文使用桌面端 18px、手机端 17px 字号，配合主题的大号正文行距，方便阅读长文。
+点击页面右上角的调色板图标（显示设置），可用“正文字号”滑块在 14–24px 间调节，
+修改立即生效。选择保存在当前浏览器，刷新或切换文章后继续沿用；“恢复默认”会清除
+手动设置，重新使用手机 17px、桌面 18px。浏览器之间、设备之间不自动同步此偏好。
 
 导出时自动识别 `图1`、`图一`、`图（１）`、`图片一`、`第一张图`、`第1幅图`，以及
 `图2-4`、`图一、三至四` 等连续或并列图号。不会将“图一样”“贴图一下”当成图号。
@@ -128,7 +131,12 @@ R2 桶绑定自定义域名 `media.note.sensor.dpdns.org`，供浏览器直接�
 mamba run -n zhiarchive python -m pytest tests/test_site_export.py tests/test_site_figures.py tests/test_site_publish.py -q
 pnpm --dir site check
 pnpm --dir site build
+mamba run -n zhiarchive python -m pytest tests/test_site_reading.py -q
 ```
+
+字号交互测试使用 Firefox，自动启动并关闭本地构建预览，覆盖桌面、手机、刷新、
+站内导航、恢复默认和无效本地设置；未构建站点时跳过。也可设置 `READING_SITE_URL`
+检查指定的已部署站点，测试只修改临时浏览器上下文内的阅读偏好。
 
 使用 Firefox 检查首页、三类归档、日期顺序、长文、搜索、图片及视频。
 本地可用 `pnpm --dir site preview --host 127.0.0.1` 预览构建后的搜索；检查完按 Ctrl+C

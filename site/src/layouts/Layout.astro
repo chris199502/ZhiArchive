@@ -110,6 +110,15 @@ const bannerOffset =
 		))}
 
 		<!-- Set the theme before the page is rendered to avoid a flash -->
+		<script is:inline>
+			// 在正文绘制前恢复字号，避免刷新时先小后大。
+			try {
+				const size = Number(localStorage.getItem('reading-font-size'));
+				if (Number.isInteger(size) && size >= 14 && size <= 24) {
+					document.documentElement.style.setProperty('--reading-font-size', `${size}px`);
+				}
+			} catch { /* 使用默认字号。 */ }
+		</script>
 		<script is:inline define:vars={{DEFAULT_THEME, LIGHT_MODE, DARK_MODE, AUTO_MODE, BANNER_HEIGHT_EXTEND, PAGE_WIDTH, configHue}}>
 			// Load the theme from local storage
 			const theme = localStorage.getItem('theme') || DEFAULT_THEME;

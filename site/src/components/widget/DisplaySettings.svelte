@@ -3,9 +3,37 @@ import I18nKey from "@i18n/i18nKey";
 import { i18n } from "@i18n/translation";
 import Icon from "@iconify/svelte";
 import { getDefaultHue, getHue, setHue } from "@utils/setting-utils";
+import { onMount } from "svelte";
 
 let hue = getHue();
 const defaultHue = getDefaultHue();
+let fontSize = currentFontSize();
+
+function currentFontSize(): number {
+	// 未手动设置时跟随正文的手机、桌面默认值。
+	return Number.parseInt(document.documentElement.style.getPropertyValue("--reading-font-size"), 10)
+		|| (window.matchMedia("(min-width: 768px)").matches ? 18 : 17);
+}
+
+function setFontSize(value: number | null): void {
+	// 限定保存范围；存储不可用时仍可在当前页面调整。
+	if (value !== null && (!Number.isInteger(value) || value < 14 || value > 24)) return;
+	const root = document.documentElement;
+	if (value === null) root.style.removeProperty("--reading-font-size");
+	else root.style.setProperty("--reading-font-size", `${value}px`);
+	fontSize = currentFontSize();
+	try {
+		if (value === null) localStorage.removeItem("reading-font-size");
+		else localStorage.setItem("reading-font-size", String(value));
+	} catch { /* 本次调整已生效，无需阻断阅读。 */ }
+}
+
+onMount(() => {
+	const media = window.matchMedia("(min-width: 768px)");
+	const updateDefault = () => { fontSize = currentFontSize(); };
+	media.addEventListener("change", updateDefault);
+	return () => media.removeEventListener("change", updateDefault);
+});
 
 function resetHue() {
 	hue = getDefaultHue();
@@ -17,6 +45,18 @@ $: if (hue || hue === 0) {
 </script>
 
 <div id="display-setting" class="float-panel float-panel-closed absolute transition-all w-80 right-4 px-4 py-4">
+    <div class="mb-5 pb-4 border-b border-black/10 dark:border-white/10">
+        <div class="flex items-center justify-between gap-2 mb-3">
+            <label for="reading-font-size" class="font-bold text-lg text-neutral-900 dark:text-neutral-100">正文字号</label>
+            <output for="reading-font-size" aria-live="polite" class="font-bold text-[var(--primary)]">{fontSize}px</output>
+            <button type="button" aria-label="恢复默认字号" on:click={() => setFontSize(null)}
+                    class="btn-regular rounded-md px-2 py-1 text-sm">恢复默认</button>
+        </div>
+        <input id="reading-font-size" type="range" min="14" max="24" step="1" value={fontSize}
+               on:input={(event) => setFontSize(Number(event.currentTarget.value))}
+               class="w-full h-6 cursor-pointer accent-[var(--primary)]">
+        <div class="flex justify-between text-sm text-neutral-500"><span>小</span><span>大</span></div>
+    </div>
     <div class="flex flex-row gap-2 mb-3 items-center justify-between">
         <div class="flex gap-2 font-bold text-lg text-neutral-900 dark:text-neutral-100 transition relative ml-3
             before:w-1 before:h-4 before:rounded-md before:bg-[var(--primary)]
@@ -46,7 +86,7 @@ $: if (hue || hue === 0) {
 
 <style lang="stylus">
     #display-setting
-      input[type="range"]
+      #colorSlider
         -webkit-appearance none
         height 1.5rem
         background-image var(--color-selection-bar)
