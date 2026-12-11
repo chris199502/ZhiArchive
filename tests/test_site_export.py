@@ -93,3 +93,35 @@ def test_missing_media_or_unsafe_path_aborts_before_writing(tmp_path):
     with pytest.raises(FileNotFoundError):
         export_site(root, site, "https://media.example.com")
     assert not (site / "src/content/posts/article-1.md").exists()
+
+
+def test_pin_figures_follow_chinese_references_without_changing_source(tmp_path):
+    """中文图号就近排图，重复引用可预览，原始归档保持不变。"""
+    root, site = tmp_path / "source", tmp_path / "site"
+    source(root)
+    path = root / "pin/content.md"
+    original = "# 标题\n\n---\n\n先看图一的例子。随后讨论。再看第一张图。\n\n![](media/a.jpg)\n"
+    path.write_text(original, encoding="utf-8")
+    export_site(root, site, "https://media.example.com")
+    result = (site / "src/content/posts/pin-1.md").read_text(encoding="utf-8").split("---", 2)[-1]
+    assert 'class="figure-ref"' in result
+    assert result.index('<figure ') < result.index("随后讨论")
+    assert result.count('<figure ') == 1
+    assert result.count('href="#figure-1"') == 2
+    assert path.read_text(encoding="utf-8") == original
+    assert export_site(root, site, "https://media.example.com")["written"] == 0
+
+
+def test_changed_source_requires_review_of_manual_figure_mapping(tmp_path):
+    """人工映射过期时停止导出，不覆盖已经生成的站点。"""
+    root, site = tmp_path / "source", tmp_path / "site"
+    source(root)
+    export_site(root, site, "https://media.example.com")
+    path = site / "src/content/posts/article-1.md"
+    before = path.read_bytes()
+    (root / "site-figures.json").write_text(json.dumps({
+        "article:1": {"source_sha256": "old-body", "references": {"图一": [1]}}
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="正文已变化"):
+        export_site(root, site, "https://media.example.com")
+    assert path.read_bytes() == before

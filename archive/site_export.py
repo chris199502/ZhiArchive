@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from archive.site_figures import format_figures
+
 
 def source_file(root: Path, relative: str) -> Path:
     """读取归档内文件，拒绝越界路径与缺失文件。"""
@@ -56,6 +58,12 @@ def export_site(root: Path, site: Path, media_base: str) -> dict:
         if title_path.exists()
         else {}
     )
+    figure_path = root / "site-figures.json"
+    figure_layouts = (
+        json.loads(figure_path.read_text(encoding="utf-8"))
+        if figure_path.exists()
+        else {}
+    )
     media, posts, index = {}, {}, []
     for key, row in sorted(
         manifest["items"].items(), key=lambda pair: (pair[1]["published_at"], pair[0])
@@ -74,6 +82,9 @@ def export_site(root: Path, site: Path, media_base: str) -> dict:
         _, separator, body = text.partition("\n---\n")
         if not separator:
             raise ValueError(f"缺少正文分隔符：{key}")
+        layout = figure_layouts.get(key, {})
+        if layout and layout.get("source_sha256") != hashlib.sha256(body.encode()).hexdigest():
+            raise ValueError(f"正文已变化，请重新核对 site-figures.json：{key}")
         title = row["title"].strip()
         if kind == "pin":
             fallback = re.split(r"[。！？!?\n]", title)[0].strip()
@@ -118,6 +129,7 @@ def export_site(root: Path, site: Path, media_base: str) -> dict:
         snippet = re.sub(r"!\[[^\]]*\]\([^)]*\)|<[^>]+>", " ", body)
         snippet = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", snippet)
         snippet = re.sub(r"\s+", " ", html.unescape(snippet)).strip(" #*_\n")[:140]
+        body = format_figures(body, kind, layout.get("references"))
         metadata = {
             "title": title.replace("\n", " "),
             "description": snippet,

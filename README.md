@@ -103,6 +103,8 @@ mamba run -n zhiarchive python -m archive.export_profile azhu-di --offline
 
 阅读站点：https://note.sensor.dpdns.org/ 。按原始发布时间倒序展示，支持文章、回答、
 想法分类、长文目录及中文全文搜索。页面使用文章原名、问题标题与提炼后的想法标题。
+正文里的“图1／图一／第一张图”支持点击预览；想法中集中在文末的编号图片会移到
+首次引用的句子后，重复引用复用同一张图。后续增量导出会自动保留这些排版规则。
 
 静态网页托管在 Cloudflare Pages，图片和视频保存在 R2，mega 无需运行服务。
 本地原始归档仍保留在 `results/azhu-di/`。公开站点只发布整理后的正文及媒体，

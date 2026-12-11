@@ -79,6 +79,38 @@ R2 对象接口与 Pages Direct Upload 接口；本地发布命令不依赖 Code
 1273 次媒体引用去重为 1070 个文件，约 183.5 MiB。原始有 1 张无法取得的图片；
 源列表声明 25 篇文章但实际只返回 24 篇，本站仅发布已取得内容。
 
+## 图文阅读排版
+
+导出时自动识别 `图1`、`图一`、`图（１）`、`图片一`、`第一张图`、`第1幅图`，以及
+`图2-4`、`图一、三至四` 等连续或并列图号。不会将“图一样”“贴图一下”当成图号。
+想法只有在全部图片集中于文末时才自动排版：图片移到首次引用的完整句子后，保留
+原图号；重复引用只生成预览入口，未被提及的图片仍保留在末尾。文字顺序和图片内容不变。
+
+点击图号可在当前位置打开图片预览，连续多图可以切换，关闭后回到阅读位置。
+没有 JavaScript 时图号仍可跳转到对应图片。图片可点击放大，手机上限制预览高度。
+
+文章和回答的图号可能指同一张图片中的子图，因此不按图片顺序自动猜测。
+需人工核对的对应关系保存在本地 `results/<people>/site-figures.json`（不提交 Git）：
+
+```json
+{
+  "answer:123": {
+    "source_sha256": "原始 content.md 的正文分隔符之后全部 UTF-8 文本的 SHA256",
+    "references": {"第一张图": [8], "图一": [3]}
+  }
+}
+```
+
+`references` 的键保留原文写法；值是排版前可用图片的序号，从 1 开始计数，已标为
+“图片暂缺”的图片不计入。例如原文的“第一张图”因后来补写内容已变成第八张，显式映射
+到 `[8]`。`图345` 这类连写不自动猜测，可以人工确认为 `[3, 4, 5]`。
+长文仅增加图注和预览入口，图片保留原位置；想法仍执行就近排图。
+
+每次增量导出都会重新执行排版；人工映射的正文摘要不匹配时会停止导出，要求重新
+核对，避免作者编辑后图片错配。不要直接修改生成的 `site/src/content/posts/`。
+2026-12-11 已整理 33 篇想法，另为 1 篇文章和 2 篇回答增加人工核对的图号入口。
+本地原始正文、媒体和抓取记录均不受排版影响。
+
 ## 域名与首次配置
 
 Pages 项目为 Direct Upload，生产分支 `main`，不连接存放个人正文的 Git 仓库。
@@ -91,7 +123,7 @@ R2 桶绑定自定义域名 `media.note.sensor.dpdns.org`，供浏览器直接�
 ## 验证和清理
 
 ```powershell
-mamba run -n zhiarchive python -m pytest tests/test_site_export.py tests/test_site_publish.py -q
+mamba run -n zhiarchive python -m pytest tests/test_site_export.py tests/test_site_figures.py tests/test_site_publish.py -q
 pnpm --dir site check
 pnpm --dir site build
 ```
@@ -103,5 +135,5 @@ pnpm --dir site build
 
 `site/dist/`、`site/.astro/` 为可重建产物，`site/node_modules/` 为可重装依赖，均不提交。
 部署后可清理构建缓存和一次性上传脚本；保留原始归档、`manifest.json`、分页缓存、
-`site-titles.json`、`site-media.json` 以及 `states/`，供后续下载和同步使用。
+`site-titles.json`、`site-figures.json`、`site-media.json` 以及 `states/`，供后续下载和同步使用。
 主题来源和 MIT 许可见 `site/UPSTREAM.md` 和 `site/LICENSE`，该许可不覆盖收藏正文。
